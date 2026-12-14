@@ -1,0 +1,54 @@
+name: Mirror porovnajsa.sk -> humanpercentile.com
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stiahni zdroj (porovnajsa.sk)
+        run: |
+          git clone --depth 1 https://github.com/martinbezuch-lang/martin-bezuch-lokality.git src
+          echo "SRC_SHA=$(git -C src rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Je čo aktualizovať?
+        id: check
+        run: |
+          CUR=$(git ls-remote --heads https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }} gh-pages | cut -f1)
+          LAST=""
+          if [ -n "$CUR" ]; then
+            LAST=$(curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/gh-pages/.source-sha" || true)
+          fi
+          if [ "$LAST" = "$SRC_SHA" ] && [ "${{ github.event_name }}" = "schedule" ]; then echo "skip=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Zostav humanpercentile.com
+        if: steps.check.outputs.skip != '1'
+        run: |
+          mkdir site
+          rsync -a --exclude .git --exclude .github --exclude supabase --exclude tools --exclude CNAME src/ site/
+          echo "humanpercentile.com" > site/CNAME
+          echo "$SRC_SHA" > site/.source-sha
+          touch site/.nojekyll
+          # adresy a značka v statických meta údajoch, sitemape a robots.txt
+          find site -type f \( -name '*.html' -o -name '*.xml' -o -name '*.txt' \) -print0 | xargs -0 sed -i \
+            -e 's#https://porovnajsa\.sk#https://humanpercentile.com#g' \
+            -e 's#https://www\.porovnajsa\.sk#https://humanpercentile.com#g'
+          find site -type f -name '*.html' -print0 | xargs -0 sed -i \
+            -e '/<title>\|og:title\|twitter:title\|og:site_name\|"@type":"WebSite"/ s#Porovnaj sa#Human Percentile#g'
+          # sociálne odkazy na porovnajsa.sk profily nechaj tak (sú vo vnútri HTML ako facebook.com/porovnajsa.sk – nemenia sa vyššie)
+      - name: Zverejni (gh-pages)
+        if: steps.check.outputs.skip != '1'
+        run: |
+          cd site
+          git init -q -b gh-pages
+          git config user.name "mirror-bot"
+          git config user.email "mirror-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Mirror porovnajsa.sk @ $SRC_SHA"
+          git push -q -f https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }} gh-pages
